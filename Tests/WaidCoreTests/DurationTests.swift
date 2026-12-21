@@ -48,7 +48,7 @@ final class DurationTests: XCTestCase {
     func testBudgetStatusAgreesWithTimesheet() throws {
         let acme = try store.createProject(name: "Phase 2", clientID: try store.ensureClient(named: "Acme").id, budgetHours: 40)
         let presales = try store.requireCategory(named: "Presales")
-        func add(_ start: Date, minutes: Double, category: Category? = nil, draft: Bool = false) throws {
+        func add(_ start: Date, minutes: Double, category: WaidCore.Category? = nil, draft: Bool = false) throws {
             var e = NewTimeEntry(start: start, end: start + minutes * 60, projectID: acme.id, categoryID: category?.id,
                                  origin: .manual)
             if draft { e.status = .draft }

@@ -40,7 +40,7 @@ final class ProfessionalServicesTests: XCTestCase {
         let presales = try store.requireCategory(named: "Presales")
         let implementation = try store.requireCategory(named: "Implementation")
 
-        func entry(_ hour: Double, _ project: Project, _ category: Category?, billable: Bool? = nil) throws -> TimeEntry {
+        func entry(_ hour: Double, _ project: Project, _ category: WaidCore.Category?, billable: Bool? = nil) throws -> TimeEntry {
             var e = NewTimeEntry(start: t0 + hour * 3600, end: t0 + (hour + 1) * 3600, projectID: project.id,
                                  categoryID: category?.id, origin: .manual)
             e.billable = billable
@@ -140,7 +140,7 @@ final class ProfessionalServicesTests: XCTestCase {
                                                status: .prospect)
         let presales = try store.requireCategory(named: "Presales")
         let implementation = try store.requireCategory(named: "Implementation")
-        func add(_ hour: Double, _ hours: Double, _ project: Project, _ category: Category, _ title: String, draft: Bool = false) throws {
+        func add(_ hour: Double, _ hours: Double, _ project: Project, _ category: WaidCore.Category, _ title: String, draft: Bool = false) throws {
             var e = NewTimeEntry(start: t0 + hour * 3600, end: t0 + (hour + hours) * 3600, projectID: project.id,
                                  categoryID: category.id, title: title, origin: .manual)
             if draft { e.status = .draft }
