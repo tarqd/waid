@@ -31,6 +31,17 @@ final class RecorderTests: XCTestCase {
         XCTAssertEqual(spans[1].duration(), 0, "not extended across the sleep gap")
     }
 
+    func testASpinnerInFrontOfTheTitleIsNotASwitch() throws {
+        let recorder = ActivityRecorder(store: store, interval: 5)
+        let titles = ["◐ Fix tests", "◑ Fix tests", "⠂ Fix tests", "✳ Fix tests", "Fix tests", "◐ Write docs", "⠂", "⠐"]
+        for (i, title) in titles.enumerated() {
+            try recorder.record(.sample(ActivitySample(appName: "Ghostty", title: title)), at: t0 + Double(i))
+        }
+        let spans = try store.activities(in: DateInterval(start: t0, duration: 3600))
+        XCTAssertEqual(spans.map(\.title), ["◐ Fix tests", "◐ Write docs", "⠂", "⠐"], "stored as first seen")
+        XCTAssertEqual(spans.map { $0.end!.timeIntervalSince($0.start) }, [5, 1, 1, 0])
+    }
+
     func testRestartedRecorderClosesWhatItLeftOpen() throws {
         let crashed = ActivityRecorder(store: store, interval: 5)
         try crashed.record(.sample(ActivitySample(appName: "Xcode", title: "a.swift")), at: t0)
