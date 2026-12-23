@@ -141,14 +141,14 @@ final class ReportRangeTests: XCTestCase {
         XCTAssertEqual(try store.activities(in: friday).count, 0)
         XCTAssertEqual(try store.timeEntries(in: friday, now: now).count, 0)
         XCTAssertEqual(try store.unloggedTime(in: friday, groupBy: .day, now: now).seconds, 0)
-        XCTAssertEqual(try store.suggestEntries(in: friday, now: now).count, 0)
+        XCTAssertEqual(try store.suggestEntries(in: friday, now: now).drafts.count, 0)
 
         let saturday = dates("2026-10-10")
         XCTAssertEqual(try store.activities(in: saturday).count, 1)
         XCTAssertEqual(try store.timeEntries(in: saturday, now: now).count, 1)
         // Unlogged time is what a suggestion would offer.
         let unlogged = try store.unloggedTime(in: saturday, groupBy: .day, now: now)
-        let suggested = try store.suggestEntries(in: saturday, now: now)
+        let suggested = try store.suggestEntries(in: saturday, now: now).drafts
         XCTAssertEqual(unlogged.seconds, 40 * 60)
         XCTAssertEqual(suggested.map { $0.entry.duration(now: now) }, [40.0 * 60])
     }

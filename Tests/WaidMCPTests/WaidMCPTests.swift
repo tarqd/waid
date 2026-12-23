@@ -256,7 +256,7 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(try call("get_status")["unlogged_today_billable_minutes"], 0)
 
         let suggested = try call("suggest_time_entries", ["range": "today"])
-        guard case .array(let drafts) = suggested, drafts.count == 1, let draft = drafts.first?["entry"] else {
+        guard case .array(let drafts)? = suggested["drafts"], drafts.count == 1, let draft = drafts.first?["entry"] else {
             return XCTFail("\(suggested)")
         }
         XCTAssertEqual(draft["status"], "draft")
@@ -268,8 +268,11 @@ final class MCPServerTests: XCTestCase {
                        [["key": "waid", "minutes": 60, "billable_minutes": 0]])
 
         let id = try XCTUnwrap(draft["id"])
+        now += 60
         let updated = try call("update_time_entry", ["id": id, "title": "Store refactor", "billable": true])
         XCTAssertEqual(updated["title"], "Store refactor")
+        XCTAssertEqual(try call("suggest_time_entries", ["range": "today"]),
+                       ["drafts": [], "kept_drafts": 1, "replaced_drafts": 0], "a re-run keeps the edited draft")
         XCTAssertEqual(try call("confirm_time_entries", ["ids": [id]])["confirmed"], 1)
 
         XCTAssertEqual(try call("summarize", ["range": "today"])["groups"],

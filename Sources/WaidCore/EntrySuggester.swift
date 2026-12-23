@@ -175,22 +175,46 @@ extension Store {
         public var contributors: [EntrySuggester.Contributor]
     }
 
+    public struct Suggestions: Sendable {
+        /// The fresh drafts.
+        public var drafts: [Suggestion]
+        /// Earlier suggested drafts left alone because they were edited.
+        public var keptCount: Int
+        /// Earlier suggested drafts deleted to make way for `drafts`.
+        public var replacedCount: Int
+    }
+
     /// Replaces earlier suggested drafts in `range` with fresh ones, built
-    /// from the activities it selects. Confirmed entries and drafts the user
-    /// created are left alone and never overlapped.
+    /// from the activities it selects. Confirmed entries, drafts the user
+    /// created and suggested drafts edited since are left alone and never
+    /// overlapped.
     public func suggestEntries(
         in range: ReportRange, using suggester: EntrySuggester = EntrySuggester(),
         author: String = "user", now: Date = Date()
-    ) throws -> [Suggestion] {
+    ) throws -> Suggestions {
         try db.transaction {
             // Days in other zones can share instants, so clear every stretch before filling any.
             let stretches = try Self.contiguous(stretches(of: range, filter: ActivityFilter(), now: now))
+            var kept: Set<Int64> = []
+            var replaced = 0
             for stretch in stretches {
-                try db.run(
-                    "DELETE FROM time_entries WHERE origin = ? AND status = ? AND start_ts < ? AND end_ts > ?",
+                let earlier = try db.query(
+                    """
+                    SELECT id, updated_ts != created_ts AS edited FROM time_entries
+                    WHERE origin = ? AND status = ? AND start_ts < ? AND end_ts > ?
+                    """,
                     [EntryOrigin.suggested.rawValue, EntryStatus.draft.rawValue, stretch.interval.end, stretch.interval.start])
+                for row in earlier {
+                    let id = row.int("id")!
+                    if row.int("edited") == 1 {
+                        kept.insert(id)
+                    } else {
+                        try deleteEntry(id: id)
+                        replaced += 1
+                    }
+                }
             }
-            return try stretches.flatMap { stretch in
+            let drafts = try stretches.flatMap { stretch in
                 let occupied = try entryIntervals(in: stretch.interval, now: now)
                 let blocks = suggester.blocks(from: stretch.activities, in: stretch.interval, avoiding: occupied)
                 return try blocks.map { block in
@@ -201,14 +225,15 @@ extension Store {
                     return Suggestion(entry: try insertEntry(new, now: now), contributors: block.contributors)
                 }
             }
+            return Suggestions(drafts: drafts, keptCount: kept.count, replacedCount: replaced)
         }
     }
 
-    /// Replaces earlier suggested drafts in `range` with fresh ones.
+    /// Replaces earlier suggested drafts in `range` with fresh ones, except those edited since.
     public func suggestEntries(
         in range: DateInterval, using suggester: EntrySuggester = EntrySuggester(),
         author: String = "user", now: Date = Date()
-    ) throws -> [Suggestion] {
+    ) throws -> Suggestions {
         try suggestEntries(in: .instants(range), using: suggester, author: author, now: now)
     }
 

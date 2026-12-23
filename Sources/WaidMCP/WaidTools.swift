@@ -604,16 +604,20 @@ public enum WaidTools {
                 description: """
                     Draft time entries from attributed activities in a range: contiguous work on one project and \
                     category becomes one draft, short interruptions are absorbed, and time already covered by entries \
-                    is skipped. Re-running replaces earlier suggestions in the range. Returns drafts with the titles \
+                    is skipped. Re-running replaces earlier suggestions in the range, except drafts edited since \
+                    (kept_drafts; list them with query_time_entries). Returns the new drafts with the titles \
                     or apps that contributed most to each; write titles/notes with update_time_entry, then confirm_time_entries when the user \
                     agrees. Activity with no project is ignored, so attribute first (top_uncategorized -> create_rule).
                     """,
                 inputSchema: schema(rangeProps.merging(suggestProps) { $1 })
             ) { a, ctx in
-                try store.suggestEntries(in: try range(a), using: try suggester(a), author: ctx.author, now: now()).map {
-                    SuggestionView(entry: EntryView($0.entry, now: now()),
-                                   contributors: $0.contributors.map { ContributorView(label: $0.label, minutes: minutes($0.seconds)) })
-                }
+                let suggestions = try store.suggestEntries(in: try range(a), using: try suggester(a), author: ctx.author, now: now())
+                return SuggestionsView(
+                    drafts: suggestions.drafts.map {
+                        SuggestionView(entry: EntryView($0.entry, now: now()),
+                                       contributors: $0.contributors.map { ContributorView(label: $0.label, minutes: minutes($0.seconds)) })
+                    },
+                    keptDrafts: suggestions.keptCount, replacedDrafts: suggestions.replacedCount)
             },
 
             Tool(
@@ -1014,6 +1018,20 @@ struct ContributorView: Encodable {
 struct SuggestionView: Encodable {
     var entry: EntryView
     var contributors: [ContributorView]
+}
+
+struct SuggestionsView: Encodable {
+    var drafts: [SuggestionView]
+    /// Earlier suggestions left alone because they were edited.
+    var keptDrafts: Int
+    /// Earlier suggestions deleted to make way for `drafts`.
+    var replacedDrafts: Int
+
+    enum CodingKeys: String, CodingKey {
+        case drafts
+        case keptDrafts = "kept_drafts"
+        case replacedDrafts = "replaced_drafts"
+    }
 }
 
 struct TimerChange: Encodable {

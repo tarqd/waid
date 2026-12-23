@@ -142,7 +142,7 @@ final class RecorderStreamTests: XCTestCase {
         let hour = DateInterval(start: t0, duration: 3600)
         XCTAssertEqual(try store.evidence(in: .instants(hour), groupBy: .project),
                        [Store.EvidenceRow(key: "Acme / Phase 2", secondsBySource: [Source.window: 3000])])
-        let drafts = try store.suggestEntries(in: hour, now: now).map(\.entry)
+        let drafts = try store.suggestEntries(in: hour, now: now).drafts.map(\.entry)
         XCTAssertEqual(drafts.map { [$0.start.timeIntervalSince(t0) / 60, $0.duration() / 60] }, [[0, 30], [40, 20]])
         XCTAssertEqual(try store.unloggedTime(in: .instants(hour), groupBy: .project, now: now).seconds, 50 * 60)
     }
