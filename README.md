@@ -62,7 +62,7 @@ Or in any MCP client config:
 | `create_rule`, `delete_rule` | Retroactive rules setting project and/or category (contains / equals / prefix / regex) |
 | `query_time_entries` | Entries in a range, by project / status / text |
 | `create_time_entry`, `update_time_entry`, `delete_time_entry` | Edit entries; overlaps are rejected |
-| `suggest_time_entries` | Draft entries from categorized activities, with the titles and apps that contributed most to each |
+| `suggest_time_entries` | Draft entries from categorized activities, with the titles and apps that contributed most to each; re-running keeps drafts you've edited |
 | `confirm_time_entries` | Turn drafts into real entries |
 | `start_timer`, `stop_timer` | Running entries |
 | `budget_status` | Hours used vs budget per engagement |
@@ -74,7 +74,7 @@ Entries an agent writes record it as the author (`agent:claude-code`), so you ca
 
 Ranges are local dates, matched against the date stored on each activity and entry where it happened (weeks start Monday); timestamps with a time of day are exact instants. A date range is echoed back as `start` and `end` dates, both inclusive.
 
-**Breaking change:** `summarize` used to default to activity totals and took a `kind`. It now reports time entries only (a Summary); activity totals and Unlogged time moved to the `evidence` tool. Likewise `waid report` now shows the Summary by default, with `--evidence` and `--unlogged` for the others (`--entries` is gone). `suggest_time_entries` returns each draft's top titles and apps as `contributors` (formerly `evidence`), since Evidence now names activity totals.
+**Breaking change:** `summarize` used to default to activity totals and took a `kind`. It now reports time entries only (a Summary); activity totals and Unlogged time moved to the `evidence` tool. Likewise `waid report` now shows the Summary by default, with `--evidence` and `--unlogged` for the others (`--entries` is gone). `suggest_time_entries` returns each draft's top titles and apps as `contributors` (formerly `evidence`), since Evidence now names activity totals. It also returns an object rather than a list: the new `drafts`, plus how many earlier suggestions were kept because they were edited (`kept_drafts`) or replaced (`replaced_drafts`).
 
 ## CLI
 

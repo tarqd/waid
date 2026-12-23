@@ -96,7 +96,7 @@ final class ProfessionalServicesTests: XCTestCase {
         try store.work(ActivitySample(appName: "zoom.us", title: "Acme kickoff"), from: t0, to: t0 + 1800)
         try store.work(ActivitySample(appName: "Xcode", title: "acme-integration"), from: t0 + 1800, to: t0 + 5400)
 
-        let drafts = try store.suggestEntries(in: day, now: now).map(\.entry)
+        let drafts = try store.suggestEntries(in: day, now: now).drafts.map(\.entry)
         XCTAssertEqual(drafts.map(\.category), ["Meetings", "Implementation"])
         XCTAssertEqual(drafts.map { $0.duration() / 60 }, [30, 60])
         XCTAssertEqual(drafts.map(\.billable), [true, true])

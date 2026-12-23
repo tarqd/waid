@@ -75,7 +75,7 @@ final class SuggesterTests: XCTestCase {
         try window("Slack", "#team", from: 50, minutes: 5)           // too short alone
         try window("Xcode", "main.swift", from: 90, minutes: 15)     // separate block after a long gap
 
-        let drafts = try store.suggestEntries(in: day, now: now)
+        let drafts = try store.suggestEntries(in: day, now: now).drafts
         XCTAssertEqual(drafts.map { $0.entry.project }, ["waid", "waid"])
         XCTAssertEqual(drafts[0].entry.start, t0)
         XCTAssertEqual(drafts[0].entry.duration(), 40 * 60)
@@ -84,8 +84,33 @@ final class SuggesterTests: XCTestCase {
         XCTAssertEqual(drafts[1].entry.duration(), 15 * 60)
 
         // Re-running replaces suggestions rather than duplicating them.
-        XCTAssertEqual(try store.suggestEntries(in: day, now: now).count, 2)
+        XCTAssertEqual(try store.suggestEntries(in: day, now: now).drafts.count, 2)
         XCTAssertEqual(try store.timeEntries(in: day).count, 2)
+    }
+
+    func testRerunningKeepsEditedDraftsAndSkipsTheirTime() throws {
+        try window("Xcode", "Store.swift", from: 0, minutes: 30)
+        try window("Slack", "#team", from: 60, minutes: 30)
+        let first = try store.suggestEntries(in: day, now: now)
+        XCTAssertEqual(first.drafts.map { $0.entry.project }, ["waid", "Chat"])
+        XCTAssertEqual([first.keptCount, first.replacedCount], [0, 0])
+
+        // Move one to another project and shorten it, so part of its block is free again.
+        var changes = TimeEntryChanges()
+        changes.projectID = .some(chat.id)
+        changes.title = .some("Design review")
+        changes.end = .some(t0 + 15 * 60)
+        let edited = try store.updateEntry(id: first.drafts[0].entry.id, changes, now: now + 60)
+
+        let second = try store.suggestEntries(in: day, now: now + 120)
+        XCTAssertEqual([second.keptCount, second.replacedCount], [1, 1])
+        XCTAssertEqual(try store.timeEntry(id: edited.id), edited, "the edited draft is unchanged")
+        XCTAssertEqual(second.drafts.map { $0.entry.start }, [t0 + 15 * 60, t0 + 60 * 60], "its time is skipped")
+        XCTAssertEqual(try store.timeEntries(in: day).count, 3)
+
+        // Still kept on every later run.
+        XCTAssertEqual(try store.suggestEntries(in: day, now: now + 180).keptCount, 1)
+        XCTAssertEqual(try store.timeEntry(id: edited.id), edited)
     }
 
     func testSkipsTimeAlreadyLoggedAndAgentsByDefault() throws {
@@ -95,12 +120,12 @@ final class SuggesterTests: XCTestCase {
                                  end: t0 + 180 * 60, title: "agent work", path: "/src/waid")
         try store.addRule(projectID: waid.id, field: .path, op: .prefix, pattern: "/src/waid")
 
-        var drafts = try store.suggestEntries(in: day, now: now)
+        var drafts = try store.suggestEntries(in: day, now: now).drafts
         XCTAssertEqual(drafts.map { $0.entry.duration() / 60 }, [20, 30], "split around the logged entry, agent ignored")
 
         var withAgents = EntrySuggester()
         withAgents.includeAgents = true
-        drafts = try store.suggestEntries(in: day, using: withAgents, now: now)
+        drafts = try store.suggestEntries(in: day, using: withAgents, now: now).drafts
         XCTAssertEqual(drafts.map { $0.entry.duration() / 60 }, [20, 30, 60])
         XCTAssertEqual(drafts.last?.entry.title, "agent work")
     }
