@@ -607,17 +607,26 @@ public enum WaidTools {
                     is skipped. Re-running replaces earlier suggestions in the range, except drafts edited since \
                     (kept_drafts; list them with query_time_entries). Returns the new drafts with the titles \
                     or apps that contributed most to each; write titles/notes with update_time_entry, then confirm_time_entries when the user \
-                    agrees. Activity with no project is ignored, so attribute first (top_uncategorized -> create_rule).
+                    agrees. excluded says what was left out: agent_minutes (agent sessions; pass include_agents to count \
+                    them), unattributed_minutes (no project, so attribute first: top_uncategorized -> create_rule) and \
+                    below_min_minutes (blocks shorter than min_minutes). They can overlap, so don't add them up.
                     """,
                 inputSchema: schema(rangeProps.merging(suggestProps) { $1 })
             ) { a, ctx in
                 let suggestions = try store.suggestEntries(in: try range(a), using: try suggester(a), author: ctx.author, now: now())
+                let excluded = ExcludedView(
+                    agentMinutes: minutes(suggestions.excluded.agentSeconds),
+                    unattributedMinutes: minutes(suggestions.excluded.unattributedSeconds),
+                    belowMinMinutes: minutes(suggestions.excluded.belowMinSeconds))
                 return SuggestionsView(
                     drafts: suggestions.drafts.map {
                         SuggestionView(entry: EntryView($0.entry, now: now()),
                                        contributors: $0.contributors.map { ContributorView(label: $0.label, minutes: minutes($0.seconds)) })
                     },
-                    keptDrafts: suggestions.keptCount, replacedDrafts: suggestions.replacedCount)
+                    keptDrafts: suggestions.keptCount, replacedDrafts: suggestions.replacedCount,
+                    excluded: excluded,
+                    hint: excluded.agentMinutes > 0
+                        ? "Agent sessions were left out. Pass include_agents: true to count them as the user's time." : nil)
             },
 
             Tool(
@@ -1026,11 +1035,27 @@ struct SuggestionsView: Encodable {
     var keptDrafts: Int
     /// Earlier suggestions deleted to make way for `drafts`.
     var replacedDrafts: Int
+    var excluded: ExcludedView
+    /// Set when agent sessions were left out.
+    var hint: String?
 
     enum CodingKeys: String, CodingKey {
-        case drafts
+        case drafts, excluded, hint
         case keptDrafts = "kept_drafts"
         case replacedDrafts = "replaced_drafts"
+    }
+}
+
+/// Observed time that became no draft, by reason. The reasons can overlap.
+struct ExcludedView: Encodable {
+    var agentMinutes: Double
+    var unattributedMinutes: Double
+    var belowMinMinutes: Double
+
+    enum CodingKeys: String, CodingKey {
+        case agentMinutes = "agent_minutes"
+        case unattributedMinutes = "unattributed_minutes"
+        case belowMinMinutes = "below_min_minutes"
     }
 }
 

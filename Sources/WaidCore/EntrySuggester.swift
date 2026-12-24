@@ -102,6 +102,14 @@ public struct EntrySuggester: Sendable {
 
     /// Suggested blocks in `range`, avoiding `occupied` intervals.
     public func blocks(from activities: [Activity], in range: DateInterval, avoiding occupied: [DateInterval]) -> [Block] {
+        split(activities, in: range, avoiding: occupied).blocks
+    }
+
+    /// The blocks to suggest, and the intervals of those dropped for being
+    /// shorter than `minDuration`.
+    func split(
+        _ activities: [Activity], in range: DateInterval, avoiding occupied: [DateInterval]
+    ) -> (blocks: [Block], tooShort: [DateInterval]) {
         let labels = labels(activities, range: range)
         func time(_ i: Int) -> Date { min(range.start.addingTimeInterval(Double(i) * bucket), range.end) }
 
@@ -139,12 +147,15 @@ public struct EntrySuggester: Sendable {
                 Block(label: block.label, start: $0.start, end: $0.end)
             }
         }
-        return free.filter { $0.end.timeIntervalSince($0.start) >= minDuration }.map { block in
+        func longEnough(_ block: Block) -> Bool { block.end.timeIntervalSince(block.start) >= minDuration }
+        let blocks = free.filter(longEnough).map { block in
             var block = block
             block.contributors = contributors(to: block, from: activities)
             block.title = Self.title(from: block.contributors)
             return block
         }
+        let tooShort = free.filter { !longEnough($0) }.map { DateInterval(start: $0.start, end: $0.end) }
+        return (blocks, tooShort)
     }
 
     private func contributors(to block: Block, from activities: [Activity]) -> [Contributor] {
@@ -182,6 +193,20 @@ extension Store {
         public var keptCount: Int
         /// Earlier suggested drafts deleted to make way for `drafts`.
         public var replacedCount: Int
+        public var excluded: Excluded
+    }
+
+    /// Observed time in the range that became no draft, by reason. Each is
+    /// clock time that no time entry covers, so parallel agent sessions count
+    /// once. Agents can run alongside your own work, so `agentSeconds` can
+    /// overlap the other two and the three shouldn't be summed.
+    public struct Excluded: Equatable, Sendable {
+        /// Agent sessions, with or without a project, when agents aren't included.
+        public var agentSeconds: Double
+        /// Activities with no project.
+        public var unattributedSeconds: Double
+        /// Blocks shorter than the suggester's `minDuration`.
+        public var belowMinSeconds: Double
     }
 
     /// Replaces earlier suggested drafts in `range` with fresh ones, built
@@ -214,10 +239,12 @@ extension Store {
                     }
                 }
             }
+            var tooShort: [DateInterval] = []
             let drafts = try stretches.flatMap { stretch in
                 let occupied = try entryIntervals(in: stretch.interval, now: now)
-                let blocks = suggester.blocks(from: stretch.activities, in: stretch.interval, avoiding: occupied)
-                return try blocks.map { block in
+                let split = suggester.split(stretch.activities, in: stretch.interval, avoiding: occupied)
+                tooShort += split.tooShort
+                return try split.blocks.map { block in
                     var new = NewTimeEntry(start: block.start, end: block.end, projectID: block.label.projectID,
                                            categoryID: block.label.categoryID, title: block.title, origin: .suggested)
                     new.status = .draft
@@ -225,8 +252,35 @@ extension Store {
                     return Suggestion(entry: try insertEntry(new, now: now), contributors: block.contributors)
                 }
             }
-            return Suggestions(drafts: drafts, keptCount: kept.count, replacedCount: replaced)
+            return Suggestions(drafts: drafts, keptCount: kept.count, replacedCount: replaced,
+                               excluded: try excluded(from: stretches, tooShort: tooShort, using: suggester, now: now))
         }
+    }
+
+    /// What `stretches` hold that no time entry covers, once the drafts are in.
+    private func excluded(
+        from stretches: [Stretch], tooShort: [DateInterval], using suggester: EntrySuggester, now: Date
+    ) throws -> Excluded {
+        var agents: [DateInterval] = [], unattributed: [DateInterval] = [], covered: [DateInterval] = []
+        for stretch in stretches {
+            covered += try entryIntervals(in: stretch.interval, now: now)
+            for activity in stretch.activities {
+                let counted = TimeAccounting.clip(activity.counted, to: [stretch.interval])
+                if !suggester.eligible(activity) {
+                    agents += counted
+                } else if activity.projectID == nil {
+                    unattributed += counted
+                }
+            }
+        }
+        // Stretches in different zones can share instants, so merge across all of them.
+        func seconds(_ intervals: [DateInterval], outside holes: [DateInterval]) -> Double {
+            TimeAccounting.subtract(TimeAccounting.merge(holes), from: TimeAccounting.merge(intervals))
+                .reduce(0) { $0 + $1.duration }
+        }
+        return Excluded(agentSeconds: seconds(agents, outside: covered),
+                        unattributedSeconds: seconds(unattributed, outside: covered + tooShort),
+                        belowMinSeconds: seconds(tooShort, outside: covered))
     }
 
     /// Replaces earlier suggested drafts in `range` with fresh ones, except those edited since.
