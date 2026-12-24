@@ -154,7 +154,7 @@ case "import":
     let (store, _) = openStore()
     do {
         let report = try ClaudeCodeIngestor().ingest(into: store, full: args.contains("--full"))
-        print("scanned \(report.filesScanned) transcript(s), upserted \(report.segmentsUpserted) segment(s)")
+        print("scanned \(report.filesScanned) transcript(s), upserted \(report.segmentsUpserted) segment(s), removed \(report.segmentsRemoved)")
         for failure in report.filesFailed { log("failed: \(failure)") }
     } catch {
         fail("import failed: \(error)")

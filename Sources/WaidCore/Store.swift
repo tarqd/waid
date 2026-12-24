@@ -373,6 +373,75 @@ public final class Store {
         return row[0].int("id")!
     }
 
+    /// One observation of an importer's group (see `replaceExternal`).
+    public struct ExternalSpan {
+        public var start: Date
+        public var end: Date
+        public var title: String?
+        public var path: String?
+        public var meta: String?
+    }
+
+    /// Makes `spans`, in order, the only observations of an importer's
+    /// `group`, under the external ids `<group>#<index>`, and returns how many
+    /// others it deleted. An index says nothing about which span it is once
+    /// the spans change, so what the user set (project, category, hidden,
+    /// note) follows the time instead: each span takes it from the
+    /// observations it overlaps, the longest overlap first, and keeps the
+    /// first one's row where it can.
+    @discardableResult
+    public func replaceExternal(source: String, group: String, with spans: [ExternalSpan]) throws -> Int {
+        try db.transaction {
+            let prefix = "\(group)#"
+            // '$' sorts right after '#', so this range is the prefix.
+            let existing = try db.query(
+                "SELECT * FROM observations WHERE source = ? AND external_id >= ? AND external_id < ? ORDER BY start_ts, id",
+                [source, prefix, "\(group)$"]
+            ).filter { Int($0.string("external_id")!.dropFirst(prefix.count)) != nil }
+
+            var reused = Set<Int64>()
+            let matches = spans.map { span -> (id: Int64?, overlapping: [Row]) in
+                let overlapping = existing
+                    .map { row in
+                        (row: row, seconds: min(span.end, row.date("end_ts")!)
+                            .timeIntervalSince(max(span.start, row.date("start_ts")!)))
+                    }
+                    // Zero counts: a span can be a single instant.
+                    .filter { $0.seconds >= 0 }
+                    .sorted { $0.seconds > $1.seconds }
+                    .map(\.row)
+                let id = overlapping.lazy.map { $0.int("id")! }.first { !reused.contains($0) }
+                if let id { reused.insert(id) }
+                return (id, overlapping)
+            }
+
+            // Free every index before handing them out again.
+            for id in existing.map({ $0.int("id")! }) {
+                if reused.contains(id) {
+                    try db.run("UPDATE observations SET external_id = ? WHERE id = ?", ["\(prefix)row-\(id)", id])
+                } else {
+                    try db.run("DELETE FROM observations WHERE id = ?", [id])
+                }
+            }
+            for (index, (span, match)) in zip(spans, matches).enumerated() {
+                let externalID = "\(prefix)\(index)"
+                if let id = match.id {
+                    try db.run("UPDATE observations SET external_id = ? WHERE id = ?", [externalID, id])
+                }
+                let id = try upsertExternal(source: source, externalID: externalID, start: span.start, end: span.end,
+                                            title: span.title, path: span.path, meta: span.meta)
+                guard let closest = match.overlapping.first else { continue }
+                try db.run(
+                    "UPDATE observations SET project_id = ?, category_id = ?, note = ?, hidden = ? WHERE id = ?",
+                    [match.overlapping.lazy.compactMap { $0.int("project_id") }.first,
+                     match.overlapping.lazy.compactMap { $0.int("category_id") }.first,
+                     match.overlapping.lazy.compactMap { $0.string("note") }.first,
+                     closest.int("hidden"), id])
+            }
+            return existing.count - reused.count
+        }
+    }
+
     /// Explicitly assigns observations to a project and/or category, overriding
     /// rules. nil leaves a dimension alone; .some(nil) clears the override.
     /// Returns rows changed.
