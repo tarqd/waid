@@ -141,6 +141,24 @@ final class MCPServerTests: XCTestCase {
         XCTAssertEqual(groups.first?["minutes"], 30, "20 present minutes in the range before the pause, 10 after")
     }
 
+    func testSuggestingOverOnlyAgentWorkSaysWhatWasLeftOut() throws {
+        let t = TimeRange.parseDate("2026-10-09T09:00:00Z")!
+        try store.upsertExternal(source: Source.agent("claude-code"), externalID: "s#0", start: t, end: t + 3600,
+                                 title: "agent work", path: "/src/waid")
+        _ = try call("create_rule", ["project": "waid", "field": "path", "op": "prefix", "pattern": "/src/waid"])
+
+        let suggested = try call("suggest_time_entries", ["range": "today"])
+        XCTAssertEqual(suggested["drafts"], [])
+        XCTAssertEqual(suggested["excluded"], ["agent_minutes": 60, "unattributed_minutes": 0, "below_min_minutes": 0])
+        XCTAssertTrue(suggested["hint"]?.stringValue?.contains("include_agents") == true, "\(suggested)")
+
+        let included = try call("suggest_time_entries", ["range": "today", "include_agents": true])
+        guard case .array(let drafts)? = included["drafts"] else { return XCTFail("\(included)") }
+        XCTAssertEqual(drafts.count, 1)
+        XCTAssertEqual(included["excluded"]?["agent_minutes"], 0)
+        XCTAssertNil(included["hint"])
+    }
+
     func testTimersAndAgentWork() throws {
         let started = try call("start_timer", ["project": "Writing", "title": "blog"])
         XCTAssertEqual(started["started"]?["project"], "Writing")
@@ -272,7 +290,8 @@ final class MCPServerTests: XCTestCase {
         let updated = try call("update_time_entry", ["id": id, "title": "Store refactor", "billable": true])
         XCTAssertEqual(updated["title"], "Store refactor")
         XCTAssertEqual(try call("suggest_time_entries", ["range": "today"]),
-                       ["drafts": [], "kept_drafts": 1, "replaced_drafts": 0], "a re-run keeps the edited draft")
+                       ["drafts": [], "kept_drafts": 1, "replaced_drafts": 0,
+                        "excluded": ["agent_minutes": 0, "unattributed_minutes": 0, "below_min_minutes": 0]], "a re-run keeps the edited draft")
         XCTAssertEqual(try call("confirm_time_entries", ["ids": [id]])["confirmed"], 1)
 
         XCTAssertEqual(try call("summarize", ["range": "today"])["groups"],

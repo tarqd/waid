@@ -130,6 +130,43 @@ final class SuggesterTests: XCTestCase {
         XCTAssertEqual(drafts.last?.entry.title, "agent work")
     }
 
+    private func agent(_ id: String, path: String, from: Double, minutes: Double) throws {
+        try store.upsertExternal(source: Source.agent("claude-code"), externalID: id, start: t0 + from * 60,
+                                 end: t0 + (from + minutes) * 60, title: "agent work", path: path)
+    }
+
+    func testReportsAgentTimeLeftOutOnceForParallelSessions() throws {
+        try store.addRule(projectID: waid.id, field: .path, op: .prefix, pattern: "/src/waid")
+        try agent("a#0", path: "/src/waid", from: 0, minutes: 60)
+        try agent("b#0", path: "/src/waid", from: 30, minutes: 60)   // in parallel for 30 minutes
+        try agent("c#0", path: "/src/other", from: 120, minutes: 10) // no project
+
+        let suggestions = try store.suggestEntries(in: day, now: now)
+        XCTAssertEqual(suggestions.drafts.count, 0)
+        XCTAssertEqual(suggestions.excluded, .init(agentSeconds: 100 * 60, unattributedSeconds: 0, belowMinSeconds: 0))
+
+        var withAgents = EntrySuggester()
+        withAgents.includeAgents = true
+        let included = try store.suggestEntries(in: day, using: withAgents, now: now)
+        XCTAssertEqual(included.drafts.map { $0.entry.duration() / 60 }, [90])
+        XCTAssertEqual(included.excluded, .init(agentSeconds: 0, unattributedSeconds: 10 * 60, belowMinSeconds: 0))
+    }
+
+    func testReportsUnattributedAndTooShortTimeOutsideEntries() throws {
+        try window("Xcode", "Store.swift", from: 0, minutes: 20)
+        try window("Finder", "Downloads", from: 20, minutes: 2)    // absorbed into the draft
+        try window("Xcode", "Tests.swift", from: 22, minutes: 18)
+        try window("Finder", "Downloads", from: 60, minutes: 15)   // 5 of these are logged below
+        try window("Slack", "#team", from: 100, minutes: 5)        // too short
+        try agent("a#0", path: "/src/other", from: 30, minutes: 20) // 10 alongside the draft
+        try store.createEntry(NewTimeEntry(start: t0 + 60 * 60, end: t0 + 65 * 60, origin: .manual), now: now)
+
+        let suggestions = try store.suggestEntries(in: day, now: now)
+        XCTAssertEqual(suggestions.drafts.map { $0.entry.duration() / 60 }, [40])
+        XCTAssertEqual(suggestions.excluded,
+                       .init(agentSeconds: 10 * 60, unattributedSeconds: 10 * 60, belowMinSeconds: 5 * 60))
+    }
+
     func testUnloggedCountsOnlyUncoveredCategorizedTime() throws {
         try window("Xcode", "Store.swift", from: 0, minutes: 60)
         try window("Finder", "Downloads", from: 60, minutes: 30)

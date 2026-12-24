@@ -103,6 +103,8 @@ Days in every report are **local dates**: the date where the time happened, stor
 
 `suggest_time_entries` cuts the range into 1-minute buckets and labels each with the project holding most of its counted activity time, plus the category holding most of that project's time. Buckets that are idle, unattributed or contested get no label. Runs with the same project and category within 5 minutes are merged, absorbing a short interruption between them (Xcode, a quick Slack check, Xcode → one block). Time already covered by entries is cut out, blocks under 10 minutes are dropped, and each draft is titled from its biggest window titles or agent session summaries. Re-running replaces earlier suggestions in the range but never touches confirmed entries, drafts the user made, or suggested drafts edited since (`updated_ts` differs from `created_ts`); the time those cover is skipped, and the response counts the drafts kept and replaced.
 
+The response also says what was left out (`excluded`), so an empty result explains itself: agent sessions when they aren't included, activities with no project, and blocks under the minimum. Each is clock time no time entry covers, with parallel sessions counted once. Agents run alongside your own work, so the figures can overlap and aren't summed. Buckets that are contested or mostly idle aren't reported.
+
 ### Capture details
 
 - The front app is sampled every 5 s, and every sample, lock, sleep, wake and unlock is passed to the recorder with the system zone.
