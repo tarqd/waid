@@ -45,6 +45,11 @@ final class ClaudeCodeImportTests: XCTestCase {
         ].map { line($0, time, session: session) }
     }
 
+    /// Title lines as Claude Code writes them, without a timestamp.
+    func custom(_ title: String) -> String { line("custom-title", extra: ["customTitle": title]) }
+    func ai(_ title: String) -> String { line("ai-title", extra: ["aiTitle": title]) }
+    func summary(_ title: String) -> String { line("summary", extra: ["summary": title]) }
+
     func write(_ lines: [String], to path: String? = nil, session: String = "s1") throws {
         let url = root.appendingPathComponent(path ?? "\(project)/\(session).jsonl")
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -124,7 +129,81 @@ final class ClaudeCodeImportTests: XCTestCase {
         XCTAssertNil(decode("src"))
     }
 
+    // MARK: Titles
+
+    func testTitlePreference() {
+        let talk = talk("10:00", "10:05")
+        func title(_ lines: [String]) -> String? { segments(lines).first?.title }
+
+        XCTAssertEqual(title([summary("Summary")] + talk + [custom("Custom"), ai("Generated")]), "Custom")
+        XCTAssertEqual(title([summary("Summary")] + talk + [ai("Generated")]), "Generated")
+        XCTAssertEqual(title([summary("Summary")] + talk), "Summary")
+        XCTAssertEqual(title(talk), "fix the widget")
+    }
+
+    func testBlankTitlesAreIgnoredAndLongOnesCut() {
+        let talk = talk("10:00", "10:05")
+        XCTAssertEqual(segments(talk + [ai("Generated"), custom(" \n"), ai("")]).map(\.title), ["Generated"])
+        XCTAssertEqual(segments(talk + [summary(" ")]).map(\.title), ["fix the widget"])
+
+        let long = segments(talk + [custom(String(repeating: "x", count: 200))])[0].title
+        XCTAssertEqual(long, String(repeating: "x", count: 119) + "…")
+    }
+
+    func testARenamedSessionTitlesEachSegmentWithTheLatestTitleByItsEnd() {
+        var lines = talk("08:00", "08:05") + [custom("Plan"), custom("Plan")]
+        lines += talk("10:00", "10:05") + [custom("Build")]
+        lines += talk("10:06", "10:10") + [custom("Build")]
+        lines += talk("12:00", "12:05") + [custom("Plan")]
+        XCTAssertEqual(segments(lines).map(\.title), ["Plan", "Build", "Plan"])
+    }
+
+    func testACustomTitleDoesNotReachBackToSegmentsWithAGeneratedOne() {
+        var lines = talk("08:00", "08:05") + [ai("Generated")]
+        lines += talk("10:00", "10:05") + [custom("Custom"), ai("Generated again")]
+        lines += talk("12:00", "12:05")
+        XCTAssertEqual(segments(lines).map(\.title), ["Generated", "Custom", "Custom"])
+    }
+
+    func testASegmentBeforeTheFirstTitleGetsThatTitle() {
+        var lines = [summary("Summary")] + talk("08:00", "08:05")
+        lines += talk("10:00", "10:05") + [ai("First")]
+        lines += talk("12:00", "12:05") + [custom("Second")]
+        XCTAssertEqual(segments(lines).map(\.title), ["First", "First", "Second"])
+    }
+
+    func testATitleAfterRepeatedOldLinesIsNotDatedByThem() {
+        let morning = talk("08:00", "08:05") + [ai("Morning")]
+        let lines = morning + talk("12:00", "12:05") + talk("08:00", "08:05") + [ai("Noon")]
+        XCTAssertEqual(segments(lines).map(\.title), ["Morning", "Noon"])
+    }
+
+    func testSubagentTranscriptsDoNotTitleTheSession() {
+        let main = talk("10:00", "10:05")
+        let subagent = talk("10:01", "10:10", sidechain: true) + [custom("Subagent"), ai("Subagent"), summary("Subagent")]
+        let transcripts = [main, subagent].map { Data($0.joined(separator: "\n").utf8) }
+        XCTAssertEqual(ClaudeCodeIngestor.segments(fromTranscripts: transcripts, splitGap: 900).map(\.title), ["fix the widget"])
+    }
+
     // MARK: Re-importing
+
+    func testAReimportUpdatesTitlesOfExistingObservations() throws {
+        let morning = talk("10:00", "10:05"), noon = talk("12:00", "12:05")
+        try write(morning + noon)
+        try ingestor.ingest(into: store)
+        let before = try activities()
+        XCTAssertEqual(before.map(\.title), ["fix the widget", "fix the widget"])
+        let widget = try store.ensureProject("widget")
+        try store.assign(activityIDs: before.map(\.id), projectID: widget.id)
+
+        try write(morning + [ai("Generated")] + noon + [custom("Custom")])
+        try ingestor.ingest(into: store)
+
+        let after = try activities()
+        XCTAssertEqual(after.map(\.title), ["Generated", "Custom"])
+        XCTAssertEqual(after.map(\.id), before.map(\.id))
+        XCTAssertEqual(after.map(\.assignedProjectID), [widget.id, widget.id])
+    }
 
     func testAFullImportRemovesStaleSegmentsAndLeavesOtherSessionsAlone() throws {
         try write(talk("10:00", "10:05") + bookkeeping("12:00"))
