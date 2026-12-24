@@ -188,25 +188,27 @@ public struct ClaudeCodeIngestor {
     /// first. Only `user` and `assistant` lines are activity: the rest is
     /// bookkeeping, or `system` and `attachment` lines, which are also written
     /// while nobody is working (away summaries, context added on resume).
+    /// Titles come from the main transcript, one per segment: see `Titles`.
     public static func segments(fromTranscripts transcripts: [Data], splitGap: TimeInterval) -> [Segment] {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
 
         var sessionID: String?
-        var summary: String?
+        var titles = Titles()
         var firstPrompt: String?
         var lastCwd: String?
         var cwdCounts: [String: Int] = [:]
         var events: [(date: Date, cwd: String?, branch: String?)] = []
 
-        for line in transcripts.lazy.flatMap({ $0.split(separator: UInt8(ascii: "\n")) }) {
+        let lines = transcripts.enumerated().lazy.flatMap { index, data in
+            data.split(separator: UInt8(ascii: "\n")).lazy.map { (isMain: index == 0, line: $0) }
+        }
+        for (isMain, line) in lines {
             guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
             let type = object["type"] as? String
-            if type == "summary" {
-                summary = summary ?? (object["summary"] as? String)
-                continue
-            }
+            if isMain { titles.readTitle(type: type, object) }
+            if type == "summary" { continue }
             sessionID = sessionID ?? (object["sessionId"] as? String)
             let cwd = (object["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             lastCwd = cwd ?? lastCwd
@@ -216,6 +218,7 @@ public struct ClaudeCodeIngestor {
             else { continue }
             if let cwd { cwdCounts[cwd, default: 0] += 1 }
             events.append((date, cwd, object["gitBranch"] as? String))
+            if isMain { titles.readConversation(at: date) }
             // A subagent's prompt is written by the agent that started it.
             if firstPrompt == nil, type == "user", object["isMeta"] as? Bool != true, object["isSidechain"] as? Bool != true,
                let message = object["message"] as? [String: Any],
@@ -226,7 +229,6 @@ public struct ClaudeCodeIngestor {
         guard let sessionID, !events.isEmpty else { return [] }
         events.sort { $0.date < $1.date }
 
-        let title = (summary ?? firstPrompt).map { truncate($0, to: 120) }
         var segments: [Segment] = []
         for event in events {
             if var last = segments.last, event.date.timeIntervalSince(last.end) <= splitGap {
@@ -237,13 +239,63 @@ public struct ClaudeCodeIngestor {
             } else {
                 segments.append(Segment(
                     sessionID: sessionID, index: segments.count, start: event.date, end: event.date,
-                    cwd: event.cwd, gitBranch: event.branch, title: title))
+                    cwd: event.cwd, gitBranch: event.branch, title: nil))
             }
         }
         // The session's most common cwd, ties broken by name to be stable.
         let sessionCwd = cwdCounts.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key ?? lastCwd
-        for i in segments.indices { segments[i].cwd = segments[i].cwd ?? sessionCwd }
+        for i in segments.indices {
+            segments[i].cwd = segments[i].cwd ?? sessionCwd
+            segments[i].title = (titles.title(at: segments[i].end) ?? firstPrompt).map { truncate($0, to: 120) }
+        }
         return segments
+    }
+
+    /// The titles a main transcript gives its session, read in file order.
+    ///
+    /// Title lines have no timestamp, so each is dated by the conversation
+    /// before it. That is the latest date so far, not the previous line's:
+    /// transcripts only grow, but can repeat old lines with their old dates.
+    /// Claude Code writes the current titles again and again, so most title
+    /// lines change nothing.
+    private struct Titles {
+        private typealias Change = (date: Date, title: String)
+        private var custom: [Change] = []
+        private var generated: [Change] = []
+        private var earliest: String?
+        private var summary: String?
+        private var latestDate = Date.distantPast
+
+        mutating func readConversation(at date: Date) { latestDate = max(latestDate, date) }
+
+        mutating func readTitle(type: String?, _ object: [String: Any]) {
+            func text(_ key: String) -> String? {
+                let trimmed = (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed?.isEmpty == false ? trimmed : nil
+            }
+            switch type {
+            case "custom-title":
+                guard let title = text("customTitle") else { return }
+                if custom.last?.title != title { custom.append((latestDate, title)) }
+                earliest = earliest ?? title
+            case "ai-title":
+                guard let title = text("aiTitle") else { return }
+                if generated.last?.title != title { generated.append((latestDate, title)) }
+                earliest = earliest ?? title
+            case "summary":
+                summary = summary ?? text("summary")
+            default:
+                return
+            }
+        }
+
+        /// The title at `end`, the end of a segment: the custom one if the user
+        /// had set one by then, else the generated one. A segment that ended
+        /// before the first title gets that title. Later titles don't reach
+        /// back to segments that had one of their own.
+        func title(at end: Date) -> String? {
+            (custom.last { $0.date <= end } ?? generated.last { $0.date <= end })?.title ?? earliest ?? summary
+        }
     }
 
     /// The first human-typed prompt; skips tool results and command wrappers.
