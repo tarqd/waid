@@ -76,6 +76,8 @@ Ranges are local dates, matched against the date stored on each activity and ent
 
 **Breaking change:** `summarize` used to default to activity totals and took a `kind`. It now reports time entries only (a Summary); activity totals and Unlogged time moved to the `evidence` tool. Likewise `waid report` now shows the Summary by default, with `--evidence` and `--unlogged` for the others (`--entries` is gone). `suggest_time_entries` returns each draft's top titles and apps as `contributors` (formerly `evidence`), since Evidence now names activity totals. It also returns an object rather than a list: the new `drafts`, plus how many earlier suggestions were kept because they were edited (`kept_drafts`) or replaced (`replaced_drafts`), and the minutes left out (`excluded`).
 
+**Run `waid import --full` once if your database is from an earlier version.** Imports used to count Claude Code's bookkeeping lines as session time, which overstated agent time and left some of it without a path. A full import rebuilds each session still on disk from its conversation, subagents included, removes segments that held only bookkeeping, and keeps the projects and categories you assigned to the rest. Sessions whose transcripts are gone stay as they were imported.
+
 ## CLI
 
 ```
@@ -86,7 +88,7 @@ waid start ["Client / Project" | internal-project] [TITLE] [--category NAME]
 waid stop
 waid status
 waid settings idle-threshold [SECONDS]   # print, or set (0 to 86400)
-waid import [--full]
+waid import [--full]                     # --full re-reads every Claude Code transcript, not just changed ones
 waid db-path
 ```
 

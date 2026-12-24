@@ -3,9 +3,11 @@ import Foundation
 /// Imports Claude Code sessions as agent time.
 ///
 /// Claude Code writes one JSONL transcript per session under
-/// `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`. Each session is split
-/// into segments wherever the transcript goes quiet for longer than `splitGap`,
-/// so a session left open overnight doesn't count as eight hours of work.
+/// `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`, and one more for each
+/// subagent in folders below that, under the same session id. A session's
+/// transcripts are read together and split into segments wherever the
+/// conversation goes quiet for longer than `splitGap`, so a session left open
+/// overnight doesn't count as eight hours of work.
 public struct ClaudeCodeIngestor {
     public static let source = Source.agent("claude-code")
     private static let lastRunKey = "ingest.claude-code.last_run"
@@ -39,10 +41,15 @@ public struct ClaudeCodeIngestor {
     public struct Report: Codable, Equatable {
         public var filesScanned = 0
         public var segmentsUpserted = 0
+        /// Observations deleted because their session no longer has them.
+        public var segmentsRemoved = 0
         public var filesFailed: [String] = []
     }
 
-    /// Imports transcripts changed since the last run (or all, if `full`).
+    /// Imports sessions with a transcript changed since the last run (or all,
+    /// if `full`). Each imported session ends up with exactly the segments its
+    /// transcripts hold now; sessions with no main transcript left on disk
+    /// keep the observations they have.
     @discardableResult
     public func ingest(into store: Store, full: Bool = false) throws -> Report {
         var report = Report()
@@ -53,37 +60,135 @@ public struct ClaudeCodeIngestor {
             at: root, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])
         else { return report }
 
+        var transcripts: [(url: URL, isMain: Bool, changed: Bool)] = []
         for case let url as URL in enumerator where url.pathExtension == "jsonl" {
+            var changed = true
             if let since,
                let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
                modified < since.addingTimeInterval(-60) {
-                continue
+                changed = false
             }
-            report.filesScanned += 1
-            do {
-                let data = try Data(contentsOf: url)
-                let segments = Self.segments(fromTranscript: data, splitGap: splitGap)
-                try store.db.transaction {
-                    for segment in segments {
-                        var meta: [String: String] = ["session_id": segment.sessionID]
-                        if let branch = segment.gitBranch { meta["git_branch"] = branch }
-                        let metaJSON = (try? JSONEncoder().encode(meta)).flatMap { String(data: $0, encoding: .utf8) }
-                        try store.upsertExternal(
-                            source: Self.source, externalID: "\(segment.sessionID)#\(segment.index)",
-                            start: segment.start, end: segment.end, title: segment.title, path: segment.cwd,
-                            meta: metaJSON)
-                    }
+            if changed { report.filesScanned += 1 }
+            // Subagent transcripts sit deeper than <project>/<session>.jsonl.
+            transcripts.append((url, enumerator.level <= 2, changed))
+        }
+
+        if transcripts.contains(where: \.changed) {
+            // Main transcripts first, so they title the session.
+            transcripts.sort { ($0.isMain ? 0 : 1, $0.url.path) < ($1.isMain ? 0 : 1, $1.url.path) }
+            var sessions: [String: [(url: URL, isMain: Bool, changed: Bool)]] = [:]
+            var unreadable: [URL] = []
+            for transcript in transcripts {
+                do {
+                    guard let id = try Self.sessionID(ofTranscriptAt: transcript.url) else { continue }
+                    sessions[id, default: []].append(transcript)
+                } catch {
+                    unreadable.append(transcript.url)
+                    report.filesFailed.append("\(transcript.url.path): \(error)")
                 }
-                report.segmentsUpserted += segments.count
-            } catch {
-                report.filesFailed.append("\(url.path): \(error)")
+            }
+            for (id, files) in sessions.sorted(by: { $0.key < $1.key }) {
+                // Without all of its transcripts a session would lose segments
+                // it still has. Paths name the session they belong to.
+                guard files.contains(where: \.changed), let main = files.first(where: \.isMain),
+                      !unreadable.contains(where: { $0.path.contains(id) })
+                else { continue }
+                do {
+                    try ingest(sessionID: id, files: files.map(\.url), main: main.url, into: store, report: &report)
+                } catch {
+                    report.filesFailed.append("\(main.url.path): \(error)")
+                }
             }
         }
         try store.setValue(String(startedAt.timeIntervalSince1970), forKey: Self.lastRunKey)
         return report
     }
 
+    private func ingest(sessionID: String, files: [URL], main: URL, into store: Store, report: inout Report) throws {
+        var segments = Self.segments(fromTranscripts: try files.map { try Data(contentsOf: $0) }, splitGap: splitGap)
+        if segments.contains(where: { $0.cwd == nil }) {
+            // Segments only lack a cwd when the whole session does.
+            let decoded = Self.directory(encodedAs: main.deletingLastPathComponent().lastPathComponent)
+            for i in segments.indices { segments[i].cwd = segments[i].cwd ?? decoded }
+        }
+        let spans = segments.map { segment in
+            var meta: [String: String] = ["session_id": sessionID]
+            if let branch = segment.gitBranch { meta["git_branch"] = branch }
+            return Store.ExternalSpan(
+                start: segment.start, end: segment.end, title: segment.title, path: segment.cwd,
+                meta: (try? JSONEncoder().encode(meta)).flatMap { String(data: $0, encoding: .utf8) })
+        }
+        report.segmentsRemoved += try store.replaceExternal(source: Self.source, group: sessionID, with: spans)
+        report.segmentsUpserted += spans.count
+    }
+
+    /// The first session id in a transcript, reading no further than it has to.
+    private static func sessionID(ofTranscriptAt url: URL) throws -> String? {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var pending = Data()
+        while true {
+            let chunk = try handle.read(upToCount: 1 << 16) ?? Data()
+            pending.append(chunk)
+            var lines = pending.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+            // The last piece may be half a line, unless the file ends there.
+            let rest = chunk.isEmpty ? Data() : Data(lines.removeLast())
+            for line in lines {
+                if let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                   let id = object["sessionId"] as? String {
+                    return id
+                }
+            }
+            if chunk.isEmpty { return nil }
+            pending = rest
+        }
+    }
+
+    /// The one existing directory whose path Claude Code encodes as `folder`,
+    /// or nil. The encoding turns every character but ASCII letters and digits
+    /// into `-`, so `/a/b-c` and `/a/b/c` share a name: if several directories
+    /// match, or one that might can't be read, the path is left unknown.
+    static func directory(encodedAs folder: String, under base: String = "/") -> String? {
+        guard folder.hasPrefix("-") else { return nil }
+        let fm = FileManager.default
+        var matches: [String] = []
+        var searching: [(path: String, rest: Substring)] = [(base, folder.dropFirst())]
+        while let (path, rest) = searching.popLast() {
+            guard let names = try? fm.contentsOfDirectory(atPath: path) else { return nil }
+            for name in names {
+                let encoded = encode(name)
+                guard rest == encoded || rest.hasPrefix(encoded + "-") else { continue }
+                let child = (path as NSString).appendingPathComponent(name)
+                var isDirectory: ObjCBool = false
+                guard fm.fileExists(atPath: child, isDirectory: &isDirectory), isDirectory.boolValue else { continue }
+                if rest == encoded {
+                    matches.append(child)
+                } else {
+                    searching.append((child, rest.dropFirst(encoded.count + 1)))
+                }
+            }
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    private static func encode(_ name: String) -> String {
+        String(name.utf16.map { unit -> Character in
+            guard let scalar = Unicode.Scalar(unit), scalar.isASCII,
+                  scalar.properties.isAlphabetic || ("0"..."9").contains(scalar)
+            else { return "-" }
+            return Character(scalar)
+        })
+    }
+
     public static func segments(fromTranscript data: Data, splitGap: TimeInterval) -> [Segment] {
+        segments(fromTranscripts: [data], splitGap: splitGap)
+    }
+
+    /// The segments of one session, from all of its transcripts, the main one
+    /// first. Only `user` and `assistant` lines are activity: the rest is
+    /// bookkeeping, or `system` and `attachment` lines, which are also written
+    /// while nobody is working (away summaries, context added on resume).
+    public static func segments(fromTranscripts transcripts: [Data], splitGap: TimeInterval) -> [Segment] {
         let fractional = ISO8601DateFormatter()
         fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let plain = ISO8601DateFormatter()
@@ -91,20 +196,28 @@ public struct ClaudeCodeIngestor {
         var sessionID: String?
         var summary: String?
         var firstPrompt: String?
+        var lastCwd: String?
+        var cwdCounts: [String: Int] = [:]
         var events: [(date: Date, cwd: String?, branch: String?)] = []
 
-        for line in data.split(separator: UInt8(ascii: "\n")) {
+        for line in transcripts.lazy.flatMap({ $0.split(separator: UInt8(ascii: "\n")) }) {
             guard let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else { continue }
-            if object["type"] as? String == "summary" {
+            let type = object["type"] as? String
+            if type == "summary" {
                 summary = summary ?? (object["summary"] as? String)
                 continue
             }
-            guard let stamp = object["timestamp"] as? String,
+            sessionID = sessionID ?? (object["sessionId"] as? String)
+            let cwd = (object["cwd"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            lastCwd = cwd ?? lastCwd
+            guard type == "user" || type == "assistant",
+                  let stamp = object["timestamp"] as? String,
                   let date = fractional.date(from: stamp) ?? plain.date(from: stamp)
             else { continue }
-            sessionID = sessionID ?? (object["sessionId"] as? String)
-            events.append((date, object["cwd"] as? String, object["gitBranch"] as? String))
-            if firstPrompt == nil, object["type"] as? String == "user", object["isMeta"] as? Bool != true,
+            if let cwd { cwdCounts[cwd, default: 0] += 1 }
+            events.append((date, cwd, object["gitBranch"] as? String))
+            // A subagent's prompt is written by the agent that started it.
+            if firstPrompt == nil, type == "user", object["isMeta"] as? Bool != true, object["isSidechain"] as? Bool != true,
                let message = object["message"] as? [String: Any],
                let text = promptText(message["content"]) {
                 firstPrompt = text
@@ -127,6 +240,9 @@ public struct ClaudeCodeIngestor {
                     cwd: event.cwd, gitBranch: event.branch, title: title))
             }
         }
+        // The session's most common cwd, ties broken by name to be stable.
+        let sessionCwd = cwdCounts.max { ($0.value, $1.key) < ($1.value, $0.key) }?.key ?? lastCwd
+        for i in segments.indices { segments[i].cwd = segments[i].cwd ?? sessionCwd }
         return segments
     }
 
