@@ -4,7 +4,7 @@ import Foundation
 /// from one signal at a time.
 ///
 /// - focus: consecutive samples with the same app/title/url/path extend the
-///   open observation. A change or a gap longer than `maxGap` (a missed
+///   open observation, ignoring a progress spinner in front of the title. A change or a gap longer than `maxGap` (a missed
 ///   heartbeat, a daemon restart) closes it. Nothing is trimmed: whether you
 ///   were present is derived from the active stream when you ask
 ///   (GLOSSARY.md: Present).
@@ -27,7 +27,20 @@ public final class ActivityRecorder {
     private struct Key: Equatable {
         var bundleID, appName, title, url, path: String?
         init(_ s: ActivitySample) {
-            bundleID = s.bundleID; appName = s.appName; title = s.title; url = s.url; path = s.path
+            bundleID = s.bundleID; appName = s.appName; title = s.title.map(Self.withoutSpinner); url = s.url; path = s.path
+        }
+
+        /// Frames that terminal programs animate in front of a title: Braille
+        /// patterns, quarter circles, and Claude Code's stars.
+        private static func isSpinner(_ c: Unicode.Scalar) -> Bool {
+            (0x2800...0x28FF).contains(c.value) || "◐◑◒◓◴◵◶◷·✢✳✶✻✽".unicodeScalars.contains(c)
+        }
+
+        /// `title` without leading spinner frames, so an animation isn't a
+        /// switch. A title that is nothing else is kept as it is.
+        private static func withoutSpinner(_ title: String) -> String {
+            let rest = title.unicodeScalars.drop { isSpinner($0) || $0.properties.isWhitespace || $0 == "\u{FE0E}" || $0 == "\u{FE0F}" }
+            return rest.isEmpty ? title : String(String.UnicodeScalarView(rest))
         }
     }
 
